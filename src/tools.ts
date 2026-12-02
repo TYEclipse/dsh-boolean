@@ -1,5 +1,5 @@
 /**
- * Tool definitions for dsh-boolean: seven boolean-algebra tools via defineTool.
+ * Tool definitions for dsh-boolean: eight boolean-algebra tools via defineTool.
  *   truth_table        — full truth table + minterm/maxterm summary + canonical DNF/CNF
  *   logic_eval         — evaluate an expression under one complete assignment
  *   logic_equiv        — equivalence check of two expressions over all rows
@@ -7,6 +7,7 @@
  *   logic_minimize     — minimum sum-of-products (Quine–McCluskey), with don't-cares
  *   logic_minimize_pos — minimum product-of-sums (the same engine on the complement)
  *   logic_kmap         — Karnaugh-map layout of a function plus the cells each cover term circles
+ *   logic_cover        — prime-implicant coverage table: which columns cover each minterm, and why that makes an implicant essential
  *
  * @module dsh-boolean/tools
  */
@@ -28,6 +29,7 @@ import {
   type Node,
 } from './boolean.ts'
 import { kmapLayout, MAX_KMAP_VARS, renderKmapText } from './kmap.ts'
+import { CoverageTooLargeError, coverageTable, MAX_COVERAGE_PRIMES, type CoverageOutcome } from './cover.ts'
 import {
   evaluatePos,
   minimizeFunction,
@@ -44,6 +46,7 @@ export interface ToolSet {
   logic_minimize: ToolDefinition
   logic_minimize_pos: ToolDefinition
   logic_kmap: ToolDefinition
+  logic_cover: ToolDefinition
 }
 
 export type ConvertOp = 'nnf' | 'dnf' | 'cnf' | 'nand' | 'nor'
@@ -327,6 +330,58 @@ function renderMinimizePos(value: unknown): string {
   if (essentials.length > 0) lines.push(`  essential: ${essentials.join(', ')}`)
   lines.push(
     `  agrees with the truth table on every non-don't-care row: ${result.matchesTruthTable === true ? 'yes' : 'NO'}`,
+  )
+  const note = result.note === undefined ? '' : `\n  note: ${result.note}`
+  return lines.join('\n') + note
+}
+
+/** ---- logic_cover ---- */
+
+interface CoverResult {
+  valid: boolean
+  error?: string
+  expr?: string
+  vars?: string[]
+  nVars?: number
+  minterms?: number[]
+  dontCares?: number[]
+  primeImplicants?: CoverageOutcome['implicants']
+  rows?: CoverageOutcome['rows']
+  essentialTerms?: string[]
+  uncoveredByEssentials?: number[]
+  essentialsCoverAll?: boolean
+  minimal?: string
+  termCount?: number
+  literalCount?: number
+  exact?: boolean
+  unique?: boolean
+  note?: string
+}
+
+function renderCover(value: unknown): string {
+  const result = value as CoverResult
+  if (!result.valid) return `logic_cover failed: ${result.error}`
+  const vars = result.vars as string[]
+  const lines: string[] = []
+  const minimal = result.minimal as string
+  const shown = minimal.length === 0 ? '(empty: the function is false on every row)' : minimal
+  lines.push(`prime-implicant coverage of ${result.expr} over ${vars.join(', ')}: ${shown}`)
+  lines.push(`  minterms m[${(result.minterms as number[]).join(', ')}]`
+    + ((result.dontCares ?? []).length === 0 ? '' : ` dc[${(result.dontCares as number[]).join(', ')}]`))
+  const implicants = (result.primeImplicants ?? []) as CoverageOutcome['implicants']
+  implicants.forEach((pi, index) => {
+    const dc = pi.coversDontCare.length === 0 ? '' : ` dc[${pi.coversDontCare.join(', ')}]`
+    lines.push(`  PI[${index}] ${pi.term}  (${pi.literals} literal(s))  covers m[${pi.covers.join(', ')}]${dc}`)
+  })
+  for (const row of (result.rows ?? []) as CoverageOutcome['rows']) {
+    const tag = row.soleCover ? '  <- sole cover, so essential' : ''
+    lines.push(`  m${row.minterm}  covered by ${row.coveredByCount}: ${row.coveredBy.join(', ')}${tag}`)
+  }
+  const essentials = result.essentialTerms as string[]
+  lines.push(`  essential: ${essentials.length === 0 ? '(none)' : essentials.join(', ')}`)
+  const uncovered = result.uncoveredByEssentials as number[]
+  lines.push(
+    `  essentials cover every minterm: ${result.essentialsCoverAll === true ? 'yes' : `no (still to cover: m[${uncovered.join(', ')}])`}`,
   )
   const note = result.note === undefined ? '' : `\n  note: ${result.note}`
   return lines.join('\n') + note
@@ -1056,5 +1111,159 @@ export function buildBooleanTools(): ToolSet {
     },
   })
 
-  return { truth_table, logic_eval, logic_equiv, logic_convert, logic_minimize, logic_minimize_pos, logic_kmap }
+  const logic_cover = defineTool({
+    name: 'logic_cover',
+    description:
+      'Draw the prime-implicant coverage table of a boolean function — the matrix you fill in by hand when '
+      + 'learning Quine–McCluskey: one row per minterm that must be 1, one column per prime implicant, a row '
+      + 'list of the columns that can cover it. Reading it answers the two questions the minimized answer hides: '
+      + 'which implicants are essential (exactly those that are the only cover of some minterm) and whether '
+      + 'those essentials already cover the whole on-set — if not, the remaining minterms are where a tie has to '
+      + 'be broken, and the columns that can cover only don\'t-care minterms are listed as such rather than '
+      + 'silently dropped. The table itself does not depend on the search budget: the prime-implicant set is '
+      + 'exhaustive over the care set, so exact=false only means the reported minimum cover is the best found. '
+      + 'Optional dontCare minterm indices may be 0 or 1. '
+      + 'Minterm indices use the same numbering as truth_table (vars[0] is the most significant bit). '
+      + EXPR_DOC
+      + ' At most 8 variables, and at most 64 prime implicants (a wider matrix stops being readable — use '
+      + 'logic_minimize for those functions). A contradiction has an empty table; a tautology has the single '
+      + 'column "1". Use this to show or check a coverage table, not to get the final expression.',
+    parameters: {
+      expr: { type: 'string', required: true, description: 'Boolean expression, e.g. "a & b | a & !b".' },
+      dontCare: {
+        type: 'array',
+        items: { type: 'number' },
+        description:
+          'Optional minterm indices that may be 0 or 1 (same numbering as truth_table), e.g. [6, 7]. '
+          + 'They widen the care set, so an implicant may cover them; minterms already true are harmless.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          valid: { type: 'boolean', required: true },
+          error: { type: 'string' },
+          expr: { type: 'string' },
+          vars: { type: 'array', items: { type: 'string' } },
+          nVars: { type: 'number' },
+          minterms: { type: 'array', items: { type: 'number' } },
+          dontCares: { type: 'array', items: { type: 'number' } },
+          primeImplicants: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                term: { type: 'string', required: true },
+                signature: { type: 'string', required: true },
+                literals: { type: 'number', required: true },
+                covers: { type: 'array', items: { type: 'number' }, required: true },
+                coversDontCare: { type: 'array', items: { type: 'number' }, required: true },
+              },
+            },
+          },
+          rows: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                minterm: { type: 'number', required: true },
+                coveredBy: { type: 'array', items: { type: 'string' }, required: true },
+                coveredByCount: { type: 'number', required: true },
+                soleCover: { type: 'boolean', required: true },
+              },
+            },
+          },
+          essentialTerms: { type: 'array', items: { type: 'string' } },
+          uncoveredByEssentials: { type: 'array', items: { type: 'number' } },
+          essentialsCoverAll: { type: 'boolean' },
+          minimal: { type: 'string' },
+          termCount: { type: 'number' },
+          literalCount: { type: 'number' },
+          exact: { type: 'boolean' },
+          unique: { type: 'boolean' },
+          note: { type: 'string' },
+        },
+      },
+      render: (_args: { expr: string }, value: unknown) => [{ type: 'text', text: renderCover(value) }],
+    },
+    async execute(args: { expr: string; dontCare?: number[] }): Promise<CoverResult> {
+      const parsed = tryParse(args.expr)
+      if (!parsed.ok) return { valid: false, error: parsed.error }
+      const detected = expressionVars(parsed.node)
+      if (detected.length > MAX_TABLE_VARS) {
+        return {
+          valid: false,
+          error: `expression involves ${detected.length} variables (${detected.join(', ')}); logic_cover supports at most ${MAX_TABLE_VARS}`,
+        }
+      }
+      const total = 2 ** detected.length
+      const requested = args.dontCare === undefined ? [] : args.dontCare
+      const bad = requested.filter((m) => !Number.isInteger(m) || m < 0 || m >= total)
+      if (bad.length > 0) {
+        return {
+          valid: false,
+          error: `invalid dontCare minterm(s) ${bad.join(', ')}: expected integers in 0..${total - 1} (${detected.length} variables)`,
+        }
+      }
+      const dcSet = [...new Set(requested)].sort((a, b) => a - b)
+      const table = truthTable(parsed.node, detected)
+      let outcome: CoverageOutcome
+      try {
+        outcome = coverageTable(detected, table.minterms, dcSet)
+      } catch (error) {
+        if (error instanceof CoverageTooLargeError) {
+          return {
+            valid: false,
+            error:
+              `${error.message} — the matrix stops being a readable table; use logic_minimize (which returns `
+              + 'every prime implicant without laying them out) or split the function',
+          }
+        }
+        throw error
+      }
+      const notes: string[] = []
+      if (outcome.note !== undefined) notes.push(outcome.note)
+      const alreadyTrue = dcSet.filter((m) => table.minterms.includes(m))
+      if (alreadyTrue.length > 0) {
+        notes.push(
+          `dontCare minterm(s) ${alreadyTrue.join(', ')} are already true in the expression; don't-cares only widen the cover where the expression is false`,
+        )
+      }
+      const out: CoverResult = {
+        valid: true,
+        expr: args.expr,
+        vars: detected,
+        nVars: detected.length,
+        minterms: table.minterms,
+        dontCares: dcSet,
+        primeImplicants: outcome.implicants,
+        rows: outcome.rows,
+        essentialTerms: outcome.essentials,
+        uncoveredByEssentials: outcome.uncoveredByEssentials,
+        essentialsCoverAll: outcome.essentialsCoverAll,
+        minimal: outcome.minimal,
+        termCount: outcome.termCount,
+        literalCount: outcome.literalCount,
+        exact: outcome.exact,
+        unique: outcome.unique,
+      }
+      if (notes.length > 0) out.note = notes.join('; ')
+      return out
+    },
+  })
+
+  return {
+    truth_table,
+    logic_eval,
+    logic_equiv,
+    logic_convert,
+    logic_minimize,
+    logic_minimize_pos,
+    logic_kmap,
+    logic_cover,
+  }
 }

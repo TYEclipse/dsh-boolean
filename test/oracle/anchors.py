@@ -411,6 +411,74 @@ def minimize_pos(expr: str, dont_care: list[int]) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# Prime-implicant coverage table (independent of src/cover.ts)
+# --------------------------------------------------------------------------- #
+
+def coverage(expr: str, dont_care: list[int]) -> dict:
+    """The minterm × prime-implicant table, derived from the same exhaustive cube walk.
+
+    Rows are the on-set minterms; a row that exactly one prime implicant can
+    cover makes that implicant essential.  The essentials and the minimal cover
+    are cross-checked against ``minimize()`` by ``check()`` so that two code
+    paths over the same cube set have to agree.
+    """
+    node = parse(expr)
+    vars_ = variables(node)
+    n = len(vars_)
+    total = 1 << n
+    table = table_of(expr)
+    on = set(table["minterms"])
+    dc = {m for m in dont_care if 0 <= m < total} - on
+    care = on | dc
+
+    cubes = []
+    for pattern in itertools.product((0, 1, None), repeat=n):
+        covered = _cover(pattern, n)
+        if covered <= care:
+            cubes.append((pattern, covered))
+    primes = [(p, c) for p, c in cubes if not any(c < c2 for _, c2 in cubes)]
+    primes.sort(key=lambda pc: (n - pc[0].count(None), _sort_key(pc[0])))
+
+    rows = []
+    for m in sorted(on):
+        covering = [_term(p, vars_) for p, c in primes if m in c]
+        rows.append({"minterm": m, "coveredBy": covering,
+                     "coveredByCount": len(covering), "soleCover": len(covering) == 1})
+
+    essentials = [_term(p, vars_) for p, c in primes
+                  if any(row["soleCover"] and row["coveredBy"] == [_term(p, vars_)] for row in rows)]
+    essential_cov = set()
+    for p, c in primes:
+        if _term(p, vars_) in essentials:
+            essential_cov |= (c & on)
+    uncovered = sorted(on - essential_cov)
+
+    sop = minimize(expr, sorted(dc))
+    return {
+        "expr": expr,
+        "vars": vars_,
+        "minterms": sorted(on),
+        "dontCares": sorted(dc),
+        "primeImplicantCount": len(primes),
+        "primeImplicants": [
+            {"term": _term(p, vars_), "signature": _signature(p),
+             "literals": n - p.count(None), "covers": sorted(c & on),
+             "coversDontCare": sorted(c & dc)}
+            for p, c in primes
+        ],
+        "rows": rows,
+        "essentialTerms": essentials,
+        "uncoveredByEssentials": uncovered,
+        "essentialsCoverAll": not uncovered,
+        "dontCareOnlyImplicants": [_term(p, vars_) for p, c in primes if not (c & on)],
+        "minimal": sop["minimal"],
+        "termCount": sop["termCount"],
+        "literalCount": sop["literalCount"],
+        "unique": sop["unique"],
+    }
+
+
+# --------------------------------------------------------------------------- #
 # Karnaugh-map layout (independent of src/kmap.ts)
 # --------------------------------------------------------------------------- #
 
@@ -567,11 +635,29 @@ POS_CASES = [
     ("a & b & c", [4]),                           # don't-cares present but unused
 ]
 
+# Coverage-table cases (expression, don't-care minterms) — the same kind of inputs
+# as MINIMIZE_CASES, plus one whose care set has an implicant that covers only
+# don't-care minterms.
+COVERAGE_CASES = [
+    ("a & b | a & !b", []),                       # absorption: one column, essential
+    ("((a & b) | (a & c)) | (b & c)", []),        # majority: three essentials, no tie left
+    ("a ^ b ^ c", []),                            # xor: every minterm has its own column
+    ("a & !b & c | a & !b & !c", [6, 7]),         # don't-cares widen one column to cover all
+    ("a & (b | c)", [1, 2]),                      # a real tie: two columns cover m3
+    ("a & !b | a & c", []),                       # two overlapping columns, both needed
+    ("(a & b) | (c & d)", []),                    # disjoint products, four variables
+    ("a & b & c", [4]),                           # a column that covers only the don't-care
+    ("a & !a", []),                               # contradiction: the table is empty
+    ("a & !a", [0]),                              # empty table, but the care set still has a don't-care-only column
+    ("a | !a", []),                               # tautology: the single column 1
+]
+
 CONSTANTS = {
     "maxTableVars": 8,
     "maxExprLength": 512,
-    "toolCount": 7,
+    "toolCount": 8,
     "maxKmapVars": 4,
+    "maxCoveragePrimes": 64,
     "defaultNodeBudget": 300000,
     "legacyExprCount": len(LEGACY_EXPRS),
     "legacyEquivCount": len(LEGACY_EQUIV),
@@ -588,6 +674,11 @@ def all_anchors() -> dict:
         "minimize": [minimize(e, dc) for e, dc in MINIMIZE_CASES],
         "minimizePos": [minimize_pos(e, dc) for e, dc in POS_CASES],
         "kmap": [kmap(e, dc) for e, dc in KMAP_CASES],
+        "coverage": [coverage(e, dc) for e, dc in COVERAGE_CASES],
+        "limits": {
+            "xor7PrimeImplicants": coverage("a ^ b ^ c ^ d ^ e ^ f ^ g", [])["primeImplicantCount"],
+            "xor8PrimeImplicants": coverage("a ^ b ^ c ^ d ^ e ^ f ^ g ^ h", [])["primeImplicantCount"],
+        },
     }
 
 
@@ -738,6 +829,69 @@ def check(data: dict) -> int:
             diff = bin(code ^ nxt).count("1")
             expect(diff == 1, f"gray({bits}) step {i} changes {diff} bits")
 
+    # G. coverage table (v0.5.0): the essentials are exactly the sole-cover columns,
+    # two code paths over the same cube set must agree, and every rendered column
+    # really evaluates true on the cube it claims to cover.
+    for item in data["coverage"]:
+        vars_ = item["vars"]
+        n = len(vars_)
+        on = set(item["minterms"])
+        essentials = set(item["essentialTerms"])
+        sole_terms = set()
+        for row in item["rows"]:
+            expect(row["coveredByCount"] == len(row["coveredBy"]),
+                   f"coverage {item['expr']}: coveredByCount != len(coveredBy) at m{row['minterm']}")
+            expect(row["coveredByCount"] >= 1,
+                   f"coverage {item['expr']}: m{row['minterm']} is covered by no prime implicant")
+            expect(row["soleCover"] == (row["coveredByCount"] == 1),
+                   f"coverage {item['expr']}: soleCover flag at m{row['minterm']}")
+            if row["soleCover"]:
+                sole_terms.add(row["coveredBy"][0])
+        expect(sole_terms == essentials,
+               f"coverage {item['expr']}: essentials are not exactly the sole-cover columns")
+        expect(essentials == set(minimize(item["expr"], item["dontCares"])["essentialTerms"]),
+               f"coverage {item['expr']}: essentials disagree with minimize()")
+        covered = set()
+        for pi in item["primeImplicants"]:
+            if pi["term"] in essentials:
+                covered |= set(pi["covers"])
+        expect(covered == on - set(item["uncoveredByEssentials"]),
+               f"coverage {item['expr']}: uncoveredByEssentials does not match the essentials' covers")
+        expect(item["essentialsCoverAll"] == (not item["uncoveredByEssentials"]),
+               f"coverage {item['expr']}: essentialsCoverAll flag")
+        expect(sorted(item["dontCareOnlyImplicants"])
+               == sorted(pi["term"] for pi in item["primeImplicants"] if not pi["covers"]),
+               f"coverage {item['expr']}: don't-care-only columns are not the columns with no on-minterm")
+        for pi in item["primeImplicants"]:
+            truth = set()
+            for m in range(1 << n):
+                if pi["term"] == "1":  # the all-free cube: the constant true
+                    truth.add(m)
+                    continue
+                env = {v: bool(b) for v, b in zip(vars_, minterm_bits(m, n))}
+                if evaluate(parse(pi["term"]), env):
+                    truth.add(m)
+            expect(truth == set(pi["covers"]) | set(pi["coversDontCare"]),
+                   f"coverage {item['expr']}: term {pi['term']} does not mean its claimed cube")
+
+    empty = coverage("a & !a", [])
+    expect(empty["rows"] == [] and empty["essentialTerms"] == [] and empty["essentialsCoverAll"] is True,
+           "coverage of a contradiction is the empty table")
+    taut_cov = coverage("a | !a", [])
+    expect(taut_cov["primeImplicantCount"] == 1
+           and taut_cov["primeImplicants"][0]["signature"] == "-" * len(taut_cov["vars"]),
+           "coverage of a tautology is the single all-free column")
+    tie = coverage("a & (b | c)", [1, 2])
+    expect(tie["essentialTerms"] == [] and tie["essentialsCoverAll"] is False,
+           "the tie case has no essential column and leaves minterms uncovered")
+    maj_cov = coverage("((a & b) | (a & c)) | (b & c)", [])
+    expect(len(maj_cov["essentialTerms"]) == 3 and maj_cov["essentialsCoverAll"] is True,
+           "majority: all three columns are essential and they cover every minterm")
+    expect(data["limits"]["xor7PrimeImplicants"] == 64,
+           "seven-way xor sits exactly at the 64-column cap")
+    expect(data["limits"]["xor8PrimeImplicants"] == 128,
+           "eight-way xor has twice as many columns as the cap allows")
+
     for label in failures:
         print(f"❌ {label}", file=sys.stderr)
     print(f"{'✅' if not failures else '❌'} oracle self-check: {len(failures)} failure(s)")
@@ -799,8 +953,23 @@ def main(argv: list[str] | None = None) -> int:
             for pi in item["primeImplicates"]:
                 print(f"   PI {pi['sum']:<22} sig={pi['signature']} lit={pi['literals']} "
                       f"falseOn={pi['falseOn']} dc={pi['falseOnDontCare']}")
+        print("\n== F. coverage anchors ==")
+        for item in data["coverage"]:
+            print(f"{item['expr']} dc={item['dontCares']} vars={item['vars']}")
+            print(f"   minterms={item['minterms']} minimal={item['minimal']!r} "
+                  f"terms={item['termCount']} literals={item['literalCount']} "
+                  f"primes={item['primeImplicantCount']} unique={item['unique']} "
+                  f"coverAll={item['essentialsCoverAll']} uncovered={item['uncoveredByEssentials']}")
+            print(f"   essential={item['essentialTerms']} dcOnly={item['dontCareOnlyImplicants']}")
+            for pi in item["primeImplicants"]:
+                print(f"   PI {pi['term']:<22} sig={pi['signature']} lit={pi['literals']} "
+                      f"on={pi['covers']} dc={pi['coversDontCare']}")
+            for row in item["rows"]:
+                print(f"   m{row['minterm']:<3} coveredBy={row['coveredByCount']} {row['coveredBy']}"
+                      + ("  SOLE" if row["soleCover"] else ""))
         print("\n== E. constants ==")
         print(json.dumps(data["constants"], ensure_ascii=False))
+        print(json.dumps(data["limits"], ensure_ascii=False))
     if args.check:
         return check(data)
     return 0

@@ -5,7 +5,7 @@
  *
  * ORACLE: test/oracle/anchors.py
  *
- * (Every numeric anchor below — table sizes, minterm lists, counts, the 5-tool
+ * (Every numeric anchor below — table sizes, minterm lists, counts, the 8-tool
  * inventory and the 8-variable cap — is printed by that in-repo Python oracle;
  * `python3 test/oracle/anchors.py --check` re-verifies it.)
  */
@@ -43,9 +43,9 @@ describe('resolveConfig', () => {
 describe('buildBooleanTools', () => {
   const tools = buildBooleanTools()
 
-  it('exposes all seven tools under their canonical names', () => {
+  it('exposes all eight tools under their canonical names', () => {
     expect(Object.keys(tools).sort()).toEqual(
-      ['logic_convert', 'logic_equiv', 'logic_eval', 'logic_kmap', 'logic_minimize', 'logic_minimize_pos', 'truth_table'].sort(),
+      ['logic_convert', 'logic_cover', 'logic_equiv', 'logic_eval', 'logic_kmap', 'logic_minimize', 'logic_minimize_pos', 'truth_table'].sort(),
     )
   })
 

@@ -233,7 +233,7 @@ describe('logic_minimize tool', () => {
 
   it('is registered alongside the other tools', () => {
     expect(Object.keys(tools).sort()).toEqual(
-      ['logic_convert', 'logic_equiv', 'logic_eval', 'logic_kmap', 'logic_minimize', 'logic_minimize_pos', 'truth_table'].sort(),
+      ['logic_convert', 'logic_cover', 'logic_equiv', 'logic_eval', 'logic_kmap', 'logic_minimize', 'logic_minimize_pos', 'truth_table'].sort(),
     )
   })
 

@@ -19,7 +19,7 @@ the bookkeeping exactly, one expression at a time.
 dsh plugin --profile web add github:TYEclipse/dsh-boolean
 ```
 
-Restart the profile session (or start a new one) and the seven tools are registered
+Restart the profile session (or start a new one) and the eight tools are registered
 under `tools` for every agent. Requires `pnpm` on `PATH` (the plugin host resolves it).
 
 ## Tools
@@ -33,6 +33,7 @@ under `tools` for every agent. Requires `pnpm` on `PATH` (the plugin host resolv
 | `logic_minimize` | Minimizes to a sum of products (Quine–McCluskey): prime implicants, essential ones, and a cover of minimum term count (ties broken by fewest literals, then reading order). Optional `dontCare` minterm indices replace a hand-run Karnaugh map. It also names the terms that form the returned cover (`coverTerms`), in answer order. |
 | `logic_minimize_pos` | The same engine read the other way round: a minimum **product of sums**. It minimizes the complement and applies De Morgan, so each clause such as `(a | !b)` is false on one cube of the function and costs the literals its product term cost. Reports the prime implicates, the essential ones and their `falseOn` minterms, then re-evaluates the answer against the truth table (`matchesTruthTable`) so a wrong clause cannot pass silently. A tautology is `1`, a contradiction `0`. |
 | `logic_kmap` | Lays the function out as a Karnaugh map (1–4 variables, Gray-coded axes, cells `1`/`x`/`0`) and maps every term of the minimal cover back to the cells it circles — each group reports its `row`/`col`/`minterm` cells, whether it is essential, and whether it wraps around an edge. |
+| `logic_cover` | Draws the **prime-implicant coverage table**: one row per minterm that must be 1, one column per prime implicant, and for each row the columns that can cover it. A row with exactly one cover is what makes an implicant essential; rows left over after the essentials are where a tie has to be broken. Columns covering only `dontCare` minterms are named rather than dropped. Capped at 8 variables and 64 columns (a wider matrix stops being readable) — use `logic_minimize` for those. |
 
 ## Expression syntax
 
@@ -139,6 +140,41 @@ logic_kmap { expr: "a & !b & c | a & !b & !c", dontCare: [6, 7] }
 A group that leaves one edge and re-enters on the opposite one is marked `wraps an edge` — that is
 why `!c` over three variables is still a single 4-cell group.
 
+`logic_cover` lays out the coverage table the minimization hides — which column can cover each
+minterm, and therefore why an implicant is essential:
+
+```
+logic_cover { expr: "((a & b) | (a & c)) | (b & c)" }
+→ prime-implicant coverage of ((a & b) | (a & c)) | (b & c) over a, b, c: a & b | a & c | b & c
+    minterms m[3, 5, 6, 7]
+    PI[0] a & b  (2 literal(s))  covers m[6, 7]
+    PI[1] a & c  (2 literal(s))  covers m[5, 7]
+    PI[2] b & c  (2 literal(s))  covers m[3, 7]
+    m3  covered by 1: b & c  <- sole cover, so essential
+    m5  covered by 1: a & c  <- sole cover, so essential
+    m6  covered by 1: a & b  <- sole cover, so essential
+    m7  covered by 3: a & b, a & c, b & c
+    essential: a & b, a & c, b & c
+    essentials cover every minterm: yes
+```
+
+When the essentials do not cover everything, the table says which minterms are still open — that is
+exactly where the tie lives:
+
+```
+logic_cover { expr: "a & (b | c)", dontCare: [1, 2] }
+→ ...  essential: (none)
+    essentials cover every minterm: no (still to cover: m[5, 6, 7])
+```
+
+A column that can cover only a don't-care row is still a prime implicant, and it is named as such
+instead of being silently dropped:
+
+```
+logic_cover { expr: "a & b & c", dontCare: [4] }
+→ ...  note: prime implicant(s) a & !b & !c cover only don't-care minterms, so no minimum cover uses them
+```
+
 ## Notes & limits
 
 - Truth-table tools cap at **8 variables** (256 rows); `nnf`/`nand`/`nor` conversions are
@@ -157,6 +193,10 @@ why `!c` over three variables is still a single 4-cell group.
 - `logic_kmap` lays out at most **4 variables** (a 5+ variable map is not a readable grid) and says so
   instead of truncating; use `logic_minimize` for wider functions. Its groups are exactly the terms of
   the returned cover, not every prime implicant.
+- `logic_cover` lays out at most **64 prime implicants** and refuses rather than truncating: a table
+  with columns missing would report a minterm as having one cover when it has two, so the wrong answer
+  would be invisible. `exact: false` in its output says only that the reported minimum cover is the
+  best found — the rows, the essentials and the coverage counts never depend on the search budget.
 
 ## Development
 

@@ -17,7 +17,7 @@
 dsh plugin --profile web add github:TYEclipse/dsh-boolean
 ```
 
-重启会话后七个工具即注册到 `tools`。需要 PATH 中有 `pnpm`。
+重启会话后八个工具即注册到 `tools`。需要 PATH 中有 `pnpm`。
 
 ## 工具一览
 
@@ -30,6 +30,7 @@ dsh plugin --profile web add github:TYEclipse/dsh-boolean
 | `logic_minimize` | 最小化到和之积（Quine–McCluskey）：列出素蕴含项、必要素蕴含项，并给出**项数最少**的覆盖（并列时按文字数最少、再按字典序定序）。可选 `dontCare` 无关项下标，替代手画卡诺图。同时按答案顺序给出覆盖里到底用了哪几项（`coverTerms`）。 |
 | `logic_minimize_pos` | 同一套引擎反过来读：最小**积之和**（product of sums）。做法是最小化反函数再逐项用德摩根，故每条子句（如 `(a \| !b)`）只在一个立方体上为 0，文字数与原乘积项相同。输出素子句（prime implicates）、必要素子句与其 `falseOn` 最小项，然后把答案**逐行回代真值表**（`matchesTruthTable`），写错的子句不会静默通过。重言式给 `1`、矛盾式给 `0`。 |
 | `logic_kmap` | 把函数画成卡诺图（1–4 变量，两轴走格雷码，格子里是 `1`/`x`/`0`），并把最小覆盖里每一项**圈到的格子**反查出来：每组给出 `row`/`col`/`minterm` 坐标、是否必要素蕴含项、以及是否跨边界折返（wrap）。 |
+| `logic_cover` | 画**素蕴含项覆盖表**：每个必须为 1 的最小项一行、每个素蕴含项一列，逐行列出能覆盖它的列。某一最小项只有一列能覆盖，那一列就是必要素蕴含项；必要素蕴含项盖完之后仍剩下的行，正是需要做取舍的地方。只覆盖无关项的列会明说，而不是悄悄丢掉。上限 8 变量、64 列（更宽的矩阵已不是能读的表），超出请用 `logic_minimize`。 |
 
 ## 表达式语法
 
@@ -131,6 +132,38 @@ logic_kmap { expr: "a & !b & c | a & !b & !c", dontCare: [6, 7] }
 
 跨边界折返的组标 `wraps an edge`——`!c` 在三个变量下仍是一个 4 格组，正是靠这条边。
 
+`logic_cover` 把最小化藏起来的那张覆盖表摊开——每个最小项有哪几列能盖，也就能看出某列为什么是必要的：
+
+```
+logic_cover { expr: "((a & b) | (a & c)) | (b & c)" }
+→ prime-implicant coverage of ((a & b) | (a & c)) | (b & c) over a, b, c: a & b | a & c | b & c
+    minterms m[3, 5, 6, 7]
+    PI[0] a & b  (2 literal(s))  covers m[6, 7]
+    PI[1] a & c  (2 literal(s))  covers m[5, 7]
+    PI[2] b & c  (2 literal(s))  covers m[3, 7]
+    m3  covered by 1: b & c  <- sole cover, so essential
+    m5  covered by 1: a & c  <- sole cover, so essential
+    m6  covered by 1: a & b  <- sole cover, so essential
+    m7  covered by 3: a & b, a & c, b & c
+    essential: a & b, a & c, b & c
+    essentials cover every minterm: yes
+```
+
+必要素蕴含项盖不满时，表会直接说还剩哪几行——并列就出在这里：
+
+```
+logic_cover { expr: "a & (b | c)", dontCare: [1, 2] }
+→ ...  essential: (none)
+    essentials cover every minterm: no (still to cover: m[5, 6, 7])
+```
+
+只覆盖无关项的列仍是素蕴含项，会点名而不是悄悄消失：
+
+```
+logic_cover { expr: "a & b & c", dontCare: [4] }
+→ ...  note: prime implicant(s) a & !b & !c cover only don't-care minterms, so no minimum cover uses them
+```
+
 ## 说明与限制
 
 - 真值表类工具上限 **8 变量**（256 行）；`nnf`/`nand`/`nor` 结构化转换无此限制。
@@ -143,6 +176,9 @@ logic_kmap { expr: "a & !b & c | a & !b & !c", dontCare: [6, 7] }
   并列按「项数 → 文字数 → 字典序」固定判定，同一输入永远给同一字符串。
 - `logic_kmap` 最多画 **4 变量**（5 变量以上不是能读的网格），超出直接报错而不是截断；更宽的函数用
   `logic_minimize`。它圈的是返回覆盖里的那几项，不是全部素蕴含项。
+- `logic_cover` 最多摊开 **64 个素蕴含项**，超出直接拒绝而不是截断：少了几列的表会把「有两列能盖」
+  读成「只有一列能盖」，而错得看不出来。输出里的 `exact: false` 只说报告的最小覆盖是搜索结果，
+  行、必要素蕴含项与覆盖计数都与搜索预算无关。
 
 ## 开发
 
